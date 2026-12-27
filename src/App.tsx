@@ -431,7 +431,7 @@ export function App() {
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
-            <img src="/icon-192.png" alt="Palco5" />
+            <img src="./icon-192.png" alt="Palco5" />
           </div>
           <div className="brand-text">
             <h1 className="brand-title">Palco5</h1>
@@ -505,7 +505,7 @@ export function App() {
             {isLoaded && blocks.length === 0 ? (
               <section className="empty-state">
                 <div className="empty-icon-wrap">
-                  <img src="/icon-192.png" alt="" />
+                  <img src="./icon-192.png" alt="" />
                 </div>
                 <h2 className="empty-title">Seu repertório em blocos de 5</h2>
                 <p className="empty-desc">
