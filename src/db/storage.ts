@@ -132,6 +132,35 @@ export async function deleteSong(songId: string): Promise<void> {
   await txDone(tx);
 }
 
+export async function deleteAudioBlob(songId: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORE_BLOBS, 'readwrite');
+  tx.objectStore(STORE_BLOBS).delete(songId);
+  await txDone(tx);
+}
+
+export async function saveBatch(
+  newBlocks: Block[],
+  entries: Array<{ song: Song; audioBlob?: Blob }>,
+): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction([STORE_BLOCKS, STORE_SONGS, STORE_BLOBS], 'readwrite');
+  const blockStore = tx.objectStore(STORE_BLOCKS);
+  const songStore = tx.objectStore(STORE_SONGS);
+  const blobStore = tx.objectStore(STORE_BLOBS);
+
+  for (const block of newBlocks) {
+    blockStore.put(block);
+  }
+  for (const entry of entries) {
+    songStore.put(entry.song);
+    if (entry.audioBlob) {
+      blobStore.put({ songId: entry.song.id, blob: entry.audioBlob });
+    }
+  }
+  await txDone(tx);
+}
+
 export async function getAudioBlob(songId: string): Promise<Blob | null> {
   const db = await openDb();
   const tx = db.transaction(STORE_BLOBS, 'readonly');

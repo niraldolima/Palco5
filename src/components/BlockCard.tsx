@@ -247,7 +247,7 @@ export function BlockCard({
             id={`add-song-block-${block.id}`}
           >
             <Plus size={15} />
-            <span>Adicionar faixa ({songs.length}/{MAX_SONGS_PER_BLOCK})</span>
+            <span>Adicionar faixa(s) ({songs.length}/{MAX_SONGS_PER_BLOCK})</span>
           </button>
         )}
 

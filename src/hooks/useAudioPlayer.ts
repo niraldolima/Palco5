@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAudioBlob } from '../db/storage';
 import type { Block, Song } from '../types/repertoire';
 
+const AUTO_ADVANCE_KEY = 'palco5_auto_advance';
+
 export interface PlayerState {
   currentSong: Song | null;
   currentBlock: Block | null;
@@ -24,11 +26,21 @@ interface UseAudioPlayerOptions {
   songs: Song[];
 }
 
+function readInitialAutoAdvance(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_ADVANCE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
-  const autoAdvanceRef = useRef<boolean>(false);
+  const wakeLockWantedRef = useRef<boolean>(false);
+  const autoAdvanceRef = useRef<boolean>(readInitialAutoAdvance());
+  const playRequestIdRef = useRef<number>(0);
 
   const [currentSongId, setCurrentSongId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -36,11 +48,16 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState<boolean>(readInitialAutoAdvance);
   const [wakeLockActive, setWakeLockActive] = useState(false);
 
   useEffect(() => {
     autoAdvanceRef.current = autoAdvance;
+    try {
+      window.localStorage.setItem(AUTO_ADVANCE_KEY, String(autoAdvance));
+    } catch {
+      // Ignora em modo privado sem acesso ao localStorage
+    }
   }, [autoAdvance]);
 
   // Ordenação linear global de blocos → músicas para navegação contínua
@@ -75,8 +92,43 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
     }
   }, []);
 
+  const requestWakeLockSentinel = useCallback(async () => {
+    if (!('wakeLock' in navigator)) return false;
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(true);
+      sentinel.addEventListener('release', () => {
+        if (wakeLockRef.current === sentinel) {
+          wakeLockRef.current = null;
+          setWakeLockActive(false);
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Reacquire Wake Lock automatically when user returns to the app/tab
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        wakeLockWantedRef.current &&
+        !wakeLockRef.current
+      ) {
+        void requestWakeLockSentinel();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [requestWakeLockSentinel]);
+
   const playSong = useCallback(
     async (song: Song) => {
+      const requestId = ++playRequestIdRef.current;
+
       setError(null);
       setCurrentSongId(song.id);
       setCurrentTime(0);
@@ -100,7 +152,13 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
       setIsLoading(true);
       try {
         const blob = await getAudioBlob(song.id);
+        // Evita race condition se o usuário trocou de música enquanto o blob carregava
+        if (requestId !== playRequestIdRef.current) return;
+
         if (!blob) {
+          audio.pause();
+          audio.src = '';
+          revokeUrl();
           setError('Arquivo de áudio não encontrado neste aparelho. Reimporte o WAV.');
           setIsLoading(false);
           setIsPlaying(false);
@@ -114,6 +172,8 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
         audio.src = url;
         audio.currentTime = 0;
         await audio.play();
+        if (requestId !== playRequestIdRef.current) return;
+
         setIsPlaying(true);
 
         if ('mediaSession' in navigator) {
@@ -125,6 +185,7 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
           });
         }
       } catch (err) {
+        if (requestId !== playRequestIdRef.current) return;
         const msg =
           err instanceof Error && err.name === 'NotAllowedError'
             ? 'Toque no botão Play para liberar o áudio neste navegador.'
@@ -132,7 +193,9 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
         setError(msg);
         setIsPlaying(false);
       } finally {
-        setIsLoading(false);
+        if (requestId === playRequestIdRef.current) {
+          setIsLoading(false);
+        }
       }
     },
     [blocks, revokeUrl],
@@ -161,23 +224,43 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
   }, [currentSong, playSong]);
 
   const stop = useCallback(() => {
+    playRequestIdRef.current += 1;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = '';
     }
     revokeUrl();
     setIsPlaying(false);
+    setIsLoading(false);
     setCurrentTime(0);
+    setDuration(0);
     setCurrentSongId(null);
     setError(null);
   }, [revokeUrl]);
 
-  const seek = useCallback((seconds: number) => {
-    const audio = audioRef.current;
-    if (!audio || !Number.isFinite(seconds)) return;
-    audio.currentTime = Math.max(0, Math.min(seconds, audio.duration || seconds));
-    setCurrentTime(audio.currentTime);
-  }, []);
+  const seek = useCallback(
+    (seconds: number) => {
+      const audio = audioRef.current;
+      if (!audio || !Number.isFinite(seconds)) return;
+      const maxDuration =
+        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : duration;
+      const clamped =
+        maxDuration > 0 ? Math.max(0, Math.min(seconds, maxDuration)) : Math.max(0, seconds);
+      audio.currentTime = clamped;
+      setCurrentTime(clamped);
+    },
+    [duration],
+  );
+
+  const seekRelative = useCallback(
+    (deltaSeconds: number) => {
+      const audio = audioRef.current;
+      if (!audio || !Number.isFinite(deltaSeconds)) return;
+      const baseTime = Number.isFinite(audio.currentTime) ? audio.currentTime : currentTime;
+      seek(baseTime + deltaSeconds);
+    },
+    [currentTime, seek],
+  );
 
   const playNext = useCallback(() => {
     if (nextSong) void playSong(nextSong);
@@ -197,30 +280,28 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
       setError('Manter tela acesa não é suportado neste navegador.');
       return;
     }
-    if (wakeLockRef.current) {
-      try {
-        await wakeLockRef.current.release();
-      } catch {
-        // Ignora
+    if (wakeLockRef.current || wakeLockWantedRef.current) {
+      wakeLockWantedRef.current = false;
+      if (wakeLockRef.current) {
+        try {
+          await wakeLockRef.current.release();
+        } catch {
+          // Ignora
+        }
+        wakeLockRef.current = null;
       }
-      wakeLockRef.current = null;
       setWakeLockActive(false);
       return;
     }
-    try {
-      const sentinel = await navigator.wakeLock.request('screen');
-      wakeLockRef.current = sentinel;
-      setWakeLockActive(true);
-      sentinel.addEventListener('release', () => {
-        wakeLockRef.current = null;
-        setWakeLockActive(false);
-      });
-    } catch {
+    wakeLockWantedRef.current = true;
+    const ok = await requestWakeLockSentinel();
+    if (!ok) {
+      wakeLockWantedRef.current = false;
       setError('Não foi possível manter a tela acesa agora.');
     }
-  }, []);
+  }, [requestWakeLockSentinel]);
 
-  // Requisita listeners do elemento <audio>
+  // Mantém referências estáveis para listeners do elemento <audio>
   const playNextRef = useRef(playNext);
   const playPrevRef = useRef(playPrev);
   useEffect(() => {
@@ -265,7 +346,11 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
 
     if ('mediaSession' in navigator) {
       try {
-        navigator.mediaSession.setActionHandler('play', () => void audio.play());
+        navigator.mediaSession.setActionHandler('play', () => {
+          void audio.play().catch(() => {
+            setError('Toque no botão Play para retomar o áudio.');
+          });
+        });
         navigator.mediaSession.setActionHandler('pause', () => audio.pause());
         navigator.mediaSession.setActionHandler('previoustrack', () => playPrevRef.current());
         navigator.mediaSession.setActionHandler('nexttrack', () => playNextRef.current());
@@ -285,6 +370,7 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
       revokeUrl();
+      wakeLockWantedRef.current = false;
       if (wakeLockRef.current) {
         void wakeLockRef.current.release();
       }
@@ -301,7 +387,8 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
     error,
     autoAdvance,
     wakeLockActive,
-    hasPrev: Boolean(prevSong) || currentTime > 3,
+    hasPrev:
+      Boolean(prevSong) || (currentSong?.sourceType === 'local' && currentTime > 3),
     hasNext: Boolean(nextSong),
     nextSong,
     songIndexInBlock,
@@ -314,6 +401,7 @@ export function useAudioPlayer({ blocks, songs }: UseAudioPlayerOptions) {
     togglePlay,
     stop,
     seek,
+    seekRelative,
     playNext,
     playPrev,
     toggleAutoAdvance: () => setAutoAdvance((prev) => !prev),

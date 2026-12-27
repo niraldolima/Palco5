@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   HardDrive,
@@ -15,16 +15,22 @@ import {
 import { BlockCard } from './components/BlockCard';
 import { BlockModal } from './components/BlockModal';
 import { SettingsView } from './components/SettingsView';
-import { SongModal } from './components/SongModal';
+import {
+  NEW_BLOCK_SENTINEL,
+  SongModal,
+  type BatchAudioItem,
+} from './components/SongModal';
 import { StagePlayerModal } from './components/StagePlayerModal';
 import {
   buildBackupJson,
+  deleteAudioBlob,
   deleteBlockCascade,
   deleteSong,
   getStorageStats,
   loadAllData,
   parseBackupJson,
   requestPersistentStorage,
+  saveBatch,
   saveBlock,
   saveBlocksBulk,
   saveSong,
@@ -65,13 +71,30 @@ export function App() {
   const [targetBlockId, setTargetBlockId] = useState<string>('');
   const [stageOpen, setStageOpen] = useState(false);
 
+  const toastTimerRef = useRef<number | null>(null);
   const player = useAudioPlayer({ blocks, songs });
 
   const showToast = useCallback((message: string) => {
     setToast(message);
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => (prev === message ? null : prev));
+      toastTimerRef.current = null;
     }, 3000);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeTab]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const refreshStats = useCallback(async (currentSongs: Song[]) => {
@@ -194,25 +217,13 @@ export function App() {
   };
 
   // Handlers de Músicas
-  const openAddSong = async (blockId: string) => {
+  const openAddSong = (blockId: string) => {
     let destId = blockId;
     if (!destId) {
-      const openBlock = blocks.find((b) => (songsByBlock.get(b.id)?.length ?? 0) < MAX_SONGS_PER_BLOCK);
-      if (openBlock) {
-        destId = openBlock.id;
-      } else {
-        const autoBlock: Block = {
-          id: createId('blk'),
-          name: `Bloco ${blocks.length + 1} — Repertório`,
-          category: 'Eclético',
-          notes: '',
-          order: blocks.length,
-          createdAt: Date.now(),
-        };
-        await saveBlock(autoBlock);
-        setBlocks((prev) => [...prev, autoBlock]);
-        destId = autoBlock.id;
-      }
+      const openBlock = blocks.find(
+        (b) => (songsByBlock.get(b.id)?.length ?? 0) < MAX_SONGS_PER_BLOCK,
+      );
+      destId = openBlock ? openBlock.id : NEW_BLOCK_SENTINEL;
     }
     setEditingSong(null);
     setTargetBlockId(destId);
@@ -227,8 +238,13 @@ export function App() {
   }) => {
     let destinationBlockId = payload.song.blockId;
     let nextBlocks = [...blocks];
+    let createdNewBlock = false;
 
-    if (payload.createNewBlockIfFull) {
+    if (
+      payload.createNewBlockIfFull ||
+      !destinationBlockId ||
+      destinationBlockId === NEW_BLOCK_SENTINEL
+    ) {
       const newBlock: Block = {
         id: createId('blk'),
         name: `Bloco ${blocks.length + 1} — Repertório`,
@@ -240,6 +256,7 @@ export function App() {
       await saveBlock(newBlock);
       nextBlocks = [...blocks, newBlock];
       destinationBlockId = newBlock.id;
+      createdNewBlock = true;
     }
 
     const destSongs = songs.filter(
@@ -250,6 +267,9 @@ export function App() {
       const prev = songs.find((s) => s.id === payload.existingId);
       if (!prev) return;
       const movedBlock = prev.blockId !== destinationBlockId;
+      const switchedToOnline =
+        prev.sourceType === 'local' && payload.song.sourceType === 'youtube_link';
+
       const updated: Song = {
         ...prev,
         ...payload.song,
@@ -257,11 +277,36 @@ export function App() {
         order: movedBlock ? destSongs.length : prev.order,
       };
       await saveSong(updated, payload.audioBlob);
-      const nextSongs = songs.map((s) => (s.id === updated.id ? updated : s));
+
+      if (switchedToOnline) {
+        await deleteAudioBlob(updated.id);
+        if (player.state.currentSong?.id === updated.id) {
+          player.stop();
+          setStageOpen(false);
+        }
+      }
+
+      let nextSongs = songs.map((s) => (s.id === updated.id ? updated : s));
+      if (movedBlock) {
+        const originReindexed = nextSongs
+          .filter((s) => s.blockId === prev.blockId)
+          .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
+          .map((s, i) => ({ ...s, order: i }));
+        if (originReindexed.length > 0) {
+          await saveSongsBulk(originReindexed);
+          const reindexMap = new Map(originReindexed.map((s) => [s.id, s]));
+          nextSongs = nextSongs.map((s) => reindexMap.get(s.id) ?? s);
+        }
+      }
+
       setBlocks(nextBlocks);
       setSongs(nextSongs);
       void refreshStats(nextSongs);
-      showToast('Música atualizada.');
+      showToast(
+        movedBlock && createdNewBlock
+          ? 'Movida para novo bloco criado!'
+          : 'Música atualizada.',
+      );
     } else {
       const newSong: Song = {
         ...payload.song,
@@ -276,14 +321,88 @@ export function App() {
       setSongs(nextSongs);
       void refreshStats(nextSongs);
       showToast(
-        payload.createNewBlockIfFull
-          ? 'Bloco anterior cheio — salvo em novo bloco!'
+        createdNewBlock
+          ? `Novo bloco criado e "${newSong.title}" adicionada!`
           : `"${newSong.title}" adicionada.`,
       );
     }
 
     setSongModalOpen(false);
     setEditingSong(null);
+  };
+
+  const handleSaveSongsBatch = async (payload: {
+    targetBlockId: string;
+    items: BatchAudioItem[];
+  }) => {
+    const newBlocks: Block[] = [];
+    const entries: Array<{ song: Song; audioBlob: Blob }> = [];
+    const workingBlocks = [...blocks];
+
+    let activeBlockId =
+      payload.targetBlockId !== NEW_BLOCK_SENTINEL &&
+      workingBlocks.some((b) => b.id === payload.targetBlockId)
+        ? payload.targetBlockId
+        : '';
+
+    let currentCount = activeBlockId
+      ? songs.filter((s) => s.blockId === activeBlockId).length
+      : MAX_SONGS_PER_BLOCK;
+
+    const now = Date.now();
+    for (let i = 0; i < payload.items.length; i++) {
+      const item = payload.items[i];
+
+      if (!activeBlockId || currentCount >= MAX_SONGS_PER_BLOCK) {
+        const blk: Block = {
+          id: createId('blk'),
+          name: `Bloco ${workingBlocks.length + 1} — Repertório`,
+          category: 'Eclético',
+          notes: '',
+          order: workingBlocks.length,
+          createdAt: now + newBlocks.length,
+        };
+        workingBlocks.push(blk);
+        newBlocks.push(blk);
+        activeBlockId = blk.id;
+        currentCount = 0;
+      }
+
+      const newSong: Song = {
+        id: createId('sng'),
+        blockId: activeBlockId,
+        order: currentCount,
+        title: item.title,
+        artist: item.artist,
+        key: '',
+        notes: '',
+        sourceType: 'local',
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        fileSize: item.fileSize,
+        duration: item.duration,
+        specs: item.specs,
+        createdAt: now + i,
+      };
+      entries.push({ song: newSong, audioBlob: item.file });
+      currentCount += 1;
+    }
+
+    await saveBatch(newBlocks, entries);
+
+    const createdSongs = entries.map((e) => e.song);
+    const nextSongs = [...songs, ...createdSongs];
+    setBlocks(workingBlocks);
+    setSongs(nextSongs);
+    void refreshStats(nextSongs);
+    setSongModalOpen(false);
+    setEditingSong(null);
+
+    showToast(
+      newBlocks.length > 0
+        ? `${createdSongs.length} músicas importadas (${newBlocks.length} novo${newBlocks.length === 1 ? '' : 's'} bloco${newBlocks.length === 1 ? '' : 's'})!`
+        : `${createdSongs.length} músicas importadas no bloco!`,
+    );
   };
 
   const handleDeleteSong = async (song: Song) => {
@@ -703,8 +822,9 @@ export function App() {
           blocks={blocks}
           songs={songs}
           initialSong={editingSong}
-          defaultBlockId={targetBlockId || blocks[0]?.id || ''}
+          defaultBlockId={targetBlockId || NEW_BLOCK_SENTINEL}
           onSave={handleSaveSong}
+          onSaveBatch={handleSaveSongsBatch}
           onDelete={(song) => void handleDeleteSong(song)}
           onClose={() => {
             setSongModalOpen(false);
@@ -721,13 +841,18 @@ export function App() {
           onPrev={player.playPrev}
           onNext={player.playNext}
           onSeek={player.seek}
+          onSeekRelative={player.seekRelative}
           onToggleAutoAdvance={player.toggleAutoAdvance}
           onToggleWakeLock={() => void player.toggleWakeLock()}
         />
       )}
 
       {toast && (
-        <div className="toast" role="status" aria-live="polite">
+        <div
+          className={`toast ${player.state.currentSong && !stageOpen ? 'has-mini-player' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           {toast}
         </div>
       )}
