@@ -1,5 +1,7 @@
 import { useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
+  CheckCircle2,
   Download,
   HardDrive,
   ShieldCheck,
@@ -113,13 +115,22 @@ export function SettingsView({
       <section className="settings-card">
         <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Smartphone size={18} color="var(--accent-bright)" />
-          <span>Instalar no celular (PWA)</span>
+          <span>{Capacitor.isNativePlatform() ? 'App Android Nativo' : 'Instalar no celular'}</span>
         </h2>
-        <p className="helper-text" style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-          • <strong>Android (Chrome):</strong> toque no menu (⋮) → <em>Adicionar à tela inicial</em> / <em>Instalar app</em>.<br />
-          • <strong>iPhone (Safari):</strong> toque em <em>Compartilhar</em> → <em>Adicionar à Tela de Início</em>.<br />
-          A mesma interface se adapta automaticamente para <strong>tablet</strong> e <strong>desktop</strong>.
-        </p>
+        {Capacitor.isNativePlatform() ? (
+          <p className="helper-text" style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.5, display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+            <CheckCircle2 size={16} color="var(--success)" style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>
+              Você está usando o <strong>Palco5 nativo para Android</strong>. Todos os menus e os arquivos <strong>.WAV</strong> importados ficam salvos localmente no aparelho e funcionam <strong>100% offline</strong> (inclusive em modo avião).
+            </span>
+          </p>
+        ) : (
+          <p className="helper-text" style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+            • <strong>Android (APK nativo):</strong> baixe o instalador em <em>Releases</em> do GitHub para uso 100% offline.<br />
+            • <strong>Android (Chrome):</strong> menu (⋮) → <em>Adicionar à tela inicial</em>.<br />
+            • <strong>iPhone (Safari):</strong> <em>Compartilhar</em> → <em>Adicionar à Tela de Início</em>.
+          </p>
+        )}
       </section>
     </div>
   );

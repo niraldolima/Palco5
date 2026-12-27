@@ -1,9 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import './index.css';
 import App from './App.tsx';
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if (Capacitor.isNativePlatform()) {
+  void StatusBar.setStyle({ style: Style.Dark }).catch(() => undefined);
+  void StatusBar.setBackgroundColor({ color: '#0d0d0e' }).catch(() => undefined);
+} else if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => undefined);
   });
